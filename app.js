@@ -1,0 +1,364 @@
+"use strict";
+
+const STORE = { progress: "dk_progress_v1", settings: "dk_settings_v1", daily: "dk_daily_v1" };
+const DAY = 24 * 60 * 60 * 1000;
+// Days until the next review per box (Leitner system). Box 0 = still learning.
+const INTERVALS = [0, 1, 3, 7, 14, 30, 60, 120, 240];
+const RELEARN_MS = 60 * 1000; // a left-swiped card comes back after ~1 minute
+
+const DEFAULT_SETTINGS = { newPerDay: 20, order: "newest", lang: "tr", voiceURI: "", rate: 0.9, autoSpeak: false };
+
+const $ = (sel) => document.querySelector(sel);
+const load = (key, fallback) => {
+  try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
+};
+const save = (key, value) => localStorage.setItem(key, JSON.stringify(value));
+const today = () => new Date().toLocaleDateString("sv"); // YYYY-MM-DD in local time
+
+let cards = [];
+let byId = new Map();
+let progress = load(STORE.progress, {});           // id -> {b: box, d: due ms, r: rights, l: lefts}
+let settings = { ...DEFAULT_SETTINGS, ...load(STORE.settings, {}) };
+let daily = load(STORE.daily, { date: today(), newSeen: 0, extra: 0 });
+let reviewAhead = false;
+let current = null;
+let undoStack = [];
+let newOrder = [];
+
+function resetDailyIfNeeded() {
+  if (daily.date !== today()) daily = { date: today(), newSeen: 0, extra: 0 };
+}
+
+function newLeftToday() {
+  resetDailyIfNeeded();
+  return Math.max(0, settings.newPerDay + daily.extra - daily.newSeen);
+}
+
+function buildNewOrder() {
+  const fresh = cards.filter((c) => !progress[c.id]).map((c) => c.id);
+  if (settings.order === "oldest") fresh.reverse();
+  if (settings.order === "random") {
+    for (let i = fresh.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [fresh[i], fresh[j]] = [fresh[j], fresh[i]];
+    }
+  }
+  newOrder = fresh;
+}
+
+function dueCards(now = Date.now()) {
+  return Object.entries(progress)
+    .filter(([id, p]) => byId.has(id) && p.d <= now)
+    .sort((a, b) => a[1].d - b[1].d)
+    .map(([id]) => id);
+}
+
+function pickNext() {
+  const now = Date.now();
+  const due = dueCards(now);
+  // Mix: show a new card every 4th card while reviews are due, so reviews come first but new words keep flowing.
+  const reviewedSinceNew = undoStack.length % 4;
+  const nextNew = newLeftToday() > 0 ? newOrder.find((id) => !progress[id]) : undefined;
+  if (due.length && (!nextNew || reviewedSinceNew !== 3)) return due[0];
+  if (nextNew) return nextNew;
+  if (reviewAhead) {
+    const upcoming = Object.entries(progress)
+      .filter(([id]) => byId.has(id))
+      .sort((a, b) => a[1].d - b[1].d)[0];
+    if (upcoming) return upcoming[0];
+  }
+  // Left-swiped cards waiting for their 1-minute delay: show them rather than ending the session.
+  const learning = Object.entries(progress)
+    .filter(([id, p]) => byId.has(id) && p.b === 0)
+    .sort((a, b) => a[1].d - b[1].d)[0];
+  return learning ? learning[0] : null;
+}
+
+function answer(known) {
+  if (!current) return;
+  const id = current.id;
+  const before = progress[id] ? { ...progress[id] } : null;
+  const isNew = !before;
+  undoStack.push({ id, before, isNew });
+  if (undoStack.length > 50) undoStack.shift();
+
+  const p = progress[id] || { b: 0, d: 0, r: 0, l: 0 };
+  const now = Date.now();
+  if (known) {
+    p.b = Math.min(p.b + 1, INTERVALS.length - 1);
+    p.d = now + INTERVALS[p.b] * DAY;
+    p.r++;
+  } else {
+    p.b = 0;
+    p.d = now + RELEARN_MS;
+    p.l++;
+  }
+  progress[id] = p;
+  if (isNew) daily.newSeen++;
+  persist();
+}
+
+function undo() {
+  const last = undoStack.pop();
+  if (!last) return;
+  if (last.before) progress[last.id] = last.before;
+  else delete progress[last.id];
+  if (last.isNew) daily.newSeen = Math.max(0, daily.newSeen - 1);
+  persist();
+  showCard(last.id);
+}
+
+function persist() {
+  save(STORE.progress, progress);
+  save(STORE.daily, daily);
+  updateStats();
+}
+
+function updateStats() {
+  const due = dueCards().length;
+  const learned = Object.values(progress).filter((p) => p.b > 0).length;
+  $("#stat-due").textContent = due;
+  $("#stat-new").textContent = Math.min(newLeftToday(), newOrder.filter((id) => !progress[id]).length);
+  $("#stat-learned").textContent = learned;
+  $("#stat-total").textContent = cards.length;
+  $("#btn-undo").disabled = undoStack.length === 0;
+}
+
+/* ---------- Text to speech (Web Speech API: free, built into the browser) ---------- */
+
+let voices = [];
+function loadVoices() {
+  voices = speechSynthesis.getVoices().filter((v) => v.lang.toLowerCase().startsWith("de"));
+  // Prefer the higher quality voices most systems ship with.
+  const rank = (v) => (/premium|enhanced|neural|natural|google|anna|helena|petra|katja/i.test(v.name) ? 0 : 1);
+  voices.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+  const sel = $("#set-voice");
+  sel.innerHTML = voices.length
+    ? voices.map((v) => `<option value="${v.voiceURI}">${v.name} (${v.lang})</option>`).join("")
+    : `<option value="">No German voice installed</option>`;
+  if (settings.voiceURI && voices.some((v) => v.voiceURI === settings.voiceURI)) sel.value = settings.voiceURI;
+}
+
+function speak(text, el) {
+  if (!("speechSynthesis" in window) || !text) return toast("Speech is not supported in this browser");
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = "de-DE";
+  u.rate = Number(settings.rate);
+  const voice = voices.find((v) => v.voiceURI === settings.voiceURI) || voices[0];
+  if (voice) u.voice = voice;
+  if (el) {
+    el.classList.add("speaking");
+    u.onend = u.onerror = () => el.classList.remove("speaking");
+  }
+  speechSynthesis.speak(u);
+}
+
+/* ---------- Rendering & swipe ---------- */
+
+function showCard(id) {
+  const deck = $("#deck");
+  deck.innerHTML = "";
+  current = id ? byId.get(id) : null;
+  $("#done").hidden = !!current;
+  document.querySelectorAll(".swipe-btn").forEach((b) => (b.disabled = !current));
+  updateStats();
+  if (!current) return;
+
+  const c = current;
+  const el = $("#card-tpl").content.firstElementChild.cloneNode(true);
+  const front = el.querySelector(".front");
+  const back = el.querySelector(".back");
+  front.querySelector(".type").textContent = c.t || "";
+  front.querySelector(".level").textContent = progress[c.id] ? `box ${progress[c.id].b}` : (c.lv ? `${c.lv} · new` : "new");
+  front.querySelector(".word").textContent = c.w;
+  front.querySelector(".plural").textContent = c.pl ? `Pl. ${c.pl}` : "";
+  front.querySelector(".sentence").textContent = c.s || "";
+  back.querySelector(".word").textContent = c.w;
+  back.querySelector(".sentence").textContent = c.s || "";
+
+  const meaning = back.querySelector(".meaning");
+  const translation = back.querySelector(".translation");
+  const main = settings.lang === "en" ? c.en : c.tr || c.en;
+  meaning.textContent = main || "";
+  translation.textContent = settings.lang === "en" ? c.se || "" : c.st || c.se || "";
+  if (settings.lang === "both") {
+    meaning.insertAdjacentHTML("beforeend", `<span class="en"></span>`);
+    meaning.querySelector(".en").textContent = c.en || "";
+    translation.insertAdjacentHTML("beforeend", `<span class="en"></span>`);
+    translation.querySelector(".en").textContent = c.se || "";
+  }
+
+  el.querySelectorAll(".speak").forEach((s) => {
+    s.addEventListener("click", (e) => {
+      e.stopPropagation();
+      speak(s.classList.contains("word") ? spokenWord(c.w) : s.textContent, s);
+    });
+  });
+  attachSwipe(el);
+  deck.appendChild(el);
+  if (settings.autoSpeak) speak(spokenWord(c.w));
+}
+
+// Drop grammar hints like "(+A)" or "(mit +D)" so the voice reads only the German words.
+const spokenWord = (w) => w.replace(/\([^)]*\)/g, "").replace(/\s+/g, " ").trim();
+
+function flip() {
+  const el = $("#deck .card");
+  if (el) el.classList.toggle("flipped");
+}
+
+function attachSwipe(el) {
+  let startX = 0, startY = 0, dx = 0, dragging = false, moved = false;
+  const know = el.querySelector(".badge.know");
+  const learn = el.querySelector(".badge.learn");
+
+  el.addEventListener("pointerdown", (e) => {
+    if (e.target.closest(".speak")) return;
+    dragging = true; moved = false; dx = 0;
+    startX = e.clientX; startY = e.clientY;
+    el.setPointerCapture(e.pointerId);
+    el.classList.add("dragging");
+  });
+  el.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    dx = e.clientX - startX;
+    const dy = e.clientY - startY;
+    if (Math.abs(dx) > 6 || Math.abs(dy) > 6) moved = true;
+    el.style.transform = `translate(${dx}px, ${dy * 0.3}px) rotate(${dx / 18}deg)`;
+    know.style.opacity = Math.max(0, Math.min(1, dx / 100));
+    learn.style.opacity = Math.max(0, Math.min(1, -dx / 100));
+  });
+  const end = () => {
+    if (!dragging) return;
+    dragging = false;
+    el.classList.remove("dragging");
+    if (Math.abs(dx) > 100) return swipe(dx > 0);
+    el.style.transform = "";
+    know.style.opacity = learn.style.opacity = 0;
+    if (!moved) flip();
+  };
+  el.addEventListener("pointerup", end);
+  el.addEventListener("pointercancel", end);
+}
+
+function swipe(known) {
+  const el = $("#deck .card");
+  if (!el || !current) return;
+  el.querySelector(known ? ".badge.know" : ".badge.learn").style.opacity = 1;
+  el.style.transform = `translate(${known ? 150 : -150}vw, 0) rotate(${known ? 30 : -30}deg)`;
+  answer(known);
+  setTimeout(() => showCard(pickNext()), 220);
+}
+
+function toast(msg) {
+  const t = document.createElement("div");
+  t.className = "toast";
+  t.textContent = msg;
+  document.body.appendChild(t);
+  setTimeout(() => t.remove(), 2200);
+}
+
+/* ---------- Settings, export/import ---------- */
+
+function openSettings() {
+  $("#set-new").value = settings.newPerDay;
+  $("#set-order").value = settings.order;
+  $("#set-lang").value = settings.lang;
+  $("#set-rate").value = settings.rate;
+  $("#set-autospeak").checked = settings.autoSpeak;
+  loadVoices();
+  $("#settings").showModal();
+}
+
+function saveSettings() {
+  const orderChanged = settings.order !== $("#set-order").value;
+  settings = {
+    newPerDay: Math.max(0, parseInt($("#set-new").value, 10) || 0),
+    order: $("#set-order").value,
+    lang: $("#set-lang").value,
+    voiceURI: $("#set-voice").value,
+    rate: Number($("#set-rate").value),
+    autoSpeak: $("#set-autospeak").checked,
+  };
+  save(STORE.settings, settings);
+  if (orderChanged) buildNewOrder();
+  showCard(current?.id || pickNext());
+}
+
+function exportProgress() {
+  const data = { app: "deutsch-karten", exported: new Date().toISOString(), progress, settings, daily };
+  const blob = new Blob([JSON.stringify(data)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `karten-progress-${today()}.json`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+async function importProgress(file) {
+  try {
+    const data = JSON.parse(await file.text());
+    if (!data.progress || typeof data.progress !== "object") throw new Error("invalid file");
+    progress = data.progress;
+    if (data.settings) settings = { ...DEFAULT_SETTINGS, ...data.settings };
+    save(STORE.settings, settings);
+    persist();
+    buildNewOrder();
+    showCard(pickNext());
+    toast(`Imported progress for ${Object.keys(progress).length} cards`);
+  } catch (e) {
+    toast("Could not import: " + e.message);
+  }
+}
+
+/* ---------- Init ---------- */
+
+async function init() {
+  const res = await fetch("cards.json", { cache: "no-cache" });
+  cards = await res.json();
+  byId = new Map(cards.map((c) => [c.id, c]));
+  buildNewOrder();
+
+  if ("speechSynthesis" in window) {
+    loadVoices();
+    speechSynthesis.onvoiceschanged = loadVoices;
+  }
+
+  $("#btn-left").onclick = () => swipe(false);
+  $("#btn-right").onclick = () => swipe(true);
+  $("#btn-flip").onclick = flip;
+  $("#btn-undo").onclick = undo;
+  $("#btn-settings").onclick = openSettings;
+  $("#settings").addEventListener("close", saveSettings);
+  $("#btn-more-new").onclick = () => { daily.extra += 10; persist(); showCard(pickNext()); };
+  $("#btn-review-ahead").onclick = () => { reviewAhead = true; showCard(pickNext()); };
+  $("#btn-export").onclick = exportProgress;
+  $("#btn-import").onclick = () => $("#import-file").click();
+  $("#import-file").onchange = (e) => e.target.files[0] && importProgress(e.target.files[0]);
+  $("#btn-reset").onclick = () => {
+    if (!confirm("Delete all learning progress on this device?")) return;
+    progress = {};
+    daily = { date: today(), newSeen: 0, extra: 0 };
+    undoStack = [];
+    persist();
+    buildNewOrder();
+    $("#settings").close();
+  };
+
+  document.addEventListener("keydown", (e) => {
+    if ($("#settings").open) return;
+    if (e.key === "ArrowRight") swipe(true);
+    else if (e.key === "ArrowLeft") swipe(false);
+    else if (e.key === " " || e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); flip(); }
+    else if (e.key.toLowerCase() === "u") undo();
+    else if (e.key.toLowerCase() === "s" && current) speak(current.s);
+  });
+
+  showCard(pickNext());
+}
+
+init().catch((e) => {
+  $("#done").hidden = false;
+  $("#done").innerHTML = `<h2>Could not load cards.json</h2><p>${e.message}</p>`;
+});
