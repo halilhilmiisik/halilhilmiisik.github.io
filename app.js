@@ -144,7 +144,7 @@ function loadVoices() {
   };
   voices.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
   const sel = $("#set-voice");
-  sel.innerHTML = `<option value="${AUDIO_VOICE}">Kerstin – natural (recorded audio)</option>` +
+  sel.innerHTML = `<option value="${AUDIO_VOICE}">Natural voice (recorded audio)</option>` +
     voices.map((v) => {
       const q = /premium/i.test(v.voiceURI) ? " ★★" : /enhanced/i.test(v.voiceURI) ? " ★" : "";
       return `<option value="${v.voiceURI}">Browser: ${v.name}${q} (${v.lang})</option>`;
@@ -353,7 +353,7 @@ async function importProgress(file) {
 /* ---------- Init ---------- */
 
 async function init() {
-  const res = await fetch("cards.json?v=8150888e37", { cache: "no-cache" });
+  const res = await fetch("cards.json?v=6cc597180a", { cache: "no-cache" });
   cards = await res.json();
   byId = new Map(cards.map((c) => [c.id, c]));
   buildNewOrder();
