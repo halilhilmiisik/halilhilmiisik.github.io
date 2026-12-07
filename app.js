@@ -6,7 +6,9 @@ const DAY = 24 * 60 * 60 * 1000;
 const INTERVALS = [0, 1, 3, 7, 14, 30, 60, 120, 240];
 const RELEARN_MS = 60 * 1000; // a left-swiped card comes back after ~1 minute
 
-const DEFAULT_SETTINGS = { newPerDay: 20, order: "newest", lang: "tr", voiceURI: "", rate: 0.9, autoSpeak: false };
+const AUDIO_VOICE = "__audio__"; // pre-generated natural audio files in audio/
+const SETTINGS_VERSION = 2;
+const DEFAULT_SETTINGS = { v: SETTINGS_VERSION, newPerDay: 20, order: "newest", lang: "tr", voiceURI: AUDIO_VOICE, rate: 0.9, autoSpeak: false };
 
 const $ = (sel) => document.querySelector(sel);
 const load = (key, fallback) => {
@@ -19,6 +21,7 @@ let cards = [];
 let byId = new Map();
 let progress = load(STORE.progress, {});           // id -> {b: box, d: due ms, r: rights, l: lefts}
 let settings = { ...DEFAULT_SETTINGS, ...load(STORE.settings, {}) };
+if ((settings.v || 1) < SETTINGS_VERSION) settings = { ...settings, v: SETTINGS_VERSION, voiceURI: AUDIO_VOICE };
 let daily = load(STORE.daily, { date: today(), newSeen: 0, extra: 0 });
 let reviewAhead = false;
 let current = null;
@@ -141,22 +144,44 @@ function loadVoices() {
   };
   voices.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
   const sel = $("#set-voice");
-  sel.innerHTML = voices.length
-    ? voices.map((v) => {
-        const q = /premium/i.test(v.voiceURI) ? " ★★" : /enhanced/i.test(v.voiceURI) ? " ★" : "";
-        return `<option value="${v.voiceURI}">${v.name}${q} (${v.lang})</option>`;
-      }).join("")
-    : `<option value="">No German voice installed</option>`;
-  if (settings.voiceURI && voices.some((v) => v.voiceURI === settings.voiceURI)) sel.value = settings.voiceURI;
+  sel.innerHTML = `<option value="${AUDIO_VOICE}">Kerstin – natural (recorded audio)</option>` +
+    voices.map((v) => {
+      const q = /premium/i.test(v.voiceURI) ? " ★★" : /enhanced/i.test(v.voiceURI) ? " ★" : "";
+      return `<option value="${v.voiceURI}">Browser: ${v.name}${q} (${v.lang})</option>`;
+    }).join("");
+  if ([...sel.options].some((o) => o.value === settings.voiceURI)) sel.value = settings.voiceURI;
 }
 
-function speak(text, el) {
-  if (!("speechSynthesis" in window) || !text) return toast("Speech is not supported in this browser");
-  speechSynthesis.cancel();
+// One reusable element: iOS only allows playback on an element that was first started by a tap.
+const player = new Audio();
+player.preload = "auto";
+
+function speak(text, el, audioFile) {
+  if (!text) return;
+  if ("speechSynthesis" in window) speechSynthesis.cancel();
+  player.pause();
+  if (settings.voiceURI === AUDIO_VOICE && audioFile) {
+    player.src = `audio/${audioFile}.mp3`;
+    player.playbackRate = Number(settings.rate);
+    if (el) {
+      el.classList.add("speaking");
+      player.onended = player.onerror = player.onpause = () => el.classList.remove("speaking");
+    }
+    player.play().catch(() => {
+      el?.classList.remove("speaking");
+      speakTTS(text, el); // e.g. file missing: fall back to the browser voice
+    });
+    return;
+  }
+  speakTTS(text, el);
+}
+
+function speakTTS(text, el) {
+  if (!("speechSynthesis" in window)) return toast("Speech is not supported in this browser");
   const u = new SpeechSynthesisUtterance(text);
   u.lang = "de-DE";
   u.rate = Number(settings.rate);
-  const voice = voices.find((v) => v.voiceURI === settings.voiceURI) || voices[0];
+  const voice = voices.find((v) => v.voiceURI === settings.voiceURI) || voices[0];  // Kerstin selected -> best browser voice
   if (voice) u.voice = voice;
   if (el) {
     el.classList.add("speaking");
@@ -203,12 +228,13 @@ function showCard(id) {
   el.querySelectorAll(".speak").forEach((s) => {
     s.addEventListener("click", (e) => {
       e.stopPropagation();
-      speak(s.classList.contains("word") ? spokenWord(c.w) : s.textContent, s);
+      const isWord = s.classList.contains("word");
+      speak(isWord ? spokenWord(c.w) : c.s, s, isWord ? c.aw : c.as);
     });
   });
   attachSwipe(el);
   deck.appendChild(el);
-  if (settings.autoSpeak) speak(spokenWord(c.w));
+  if (settings.autoSpeak) speak(spokenWord(c.w), null, c.aw);
 }
 
 // Drop grammar hints like "(+A)" or "(mit +D)" so the voice reads only the German words.
@@ -285,6 +311,7 @@ function openSettings() {
 function saveSettings() {
   const orderChanged = settings.order !== $("#set-order").value;
   settings = {
+    v: SETTINGS_VERSION,
     newPerDay: Math.max(0, parseInt($("#set-new").value, 10) || 0),
     order: $("#set-order").value,
     lang: $("#set-lang").value,
@@ -312,7 +339,7 @@ async function importProgress(file) {
     const data = JSON.parse(await file.text());
     if (!data.progress || typeof data.progress !== "object") throw new Error("invalid file");
     progress = data.progress;
-    if (data.settings) settings = { ...DEFAULT_SETTINGS, ...data.settings };
+    if (data.settings) settings = { ...DEFAULT_SETTINGS, ...data.settings, v: SETTINGS_VERSION };
     save(STORE.settings, settings);
     persist();
     buildNewOrder();
@@ -326,7 +353,7 @@ async function importProgress(file) {
 /* ---------- Init ---------- */
 
 async function init() {
-  const res = await fetch("cards.json?v=255e96faf1", { cache: "no-cache" });
+  const res = await fetch("cards.json?v=8150888e37", { cache: "no-cache" });
   cards = await res.json();
   byId = new Map(cards.map((c) => [c.id, c]));
   buildNewOrder();
@@ -363,7 +390,7 @@ async function init() {
     else if (e.key === "ArrowLeft") swipe(false);
     else if (e.key === " " || e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); flip(); }
     else if (e.key.toLowerCase() === "u") undo();
-    else if (e.key.toLowerCase() === "s" && current) speak(current.s);
+    else if (e.key.toLowerCase() === "s" && current) speak(current.s, null, current.as);
   });
 
   showCard(pickNext());
