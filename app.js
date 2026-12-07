@@ -129,12 +129,23 @@ function updateStats() {
 let voices = [];
 function loadVoices() {
   voices = speechSynthesis.getVoices().filter((v) => v.lang.toLowerCase().startsWith("de"));
-  // Prefer the higher quality voices most systems ship with.
-  const rank = (v) => (/premium|enhanced|neural|natural|google|anna|helena|petra|katja/i.test(v.name) ? 0 : 1);
+  // Prefer high quality voices; iOS marks them in the voiceURI (e.g. "...premium.de-DE.Anna").
+  // Apple's novelty voices (Grandma, Rocko, ...) go last.
+  const rank = (v) => {
+    const id = `${v.name} ${v.voiceURI}`;
+    if (/premium/i.test(id)) return 0;
+    if (/enhanced|neural|natural|google/i.test(id)) return 1;
+    if (/anna|helena|petra|katja|martin|markus|yannick/i.test(id)) return 2;
+    if (/eddy|flo|grandma|grandpa|reed|rocko|sandy|shelley|bells|bubbles|jester|organ|whisper|zarvox|trinoids|cellos|bahh|boing|albert|bad news|good news|superstar|wobble/i.test(id)) return 4;
+    return 3;
+  };
   voices.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
   const sel = $("#set-voice");
   sel.innerHTML = voices.length
-    ? voices.map((v) => `<option value="${v.voiceURI}">${v.name} (${v.lang})</option>`).join("")
+    ? voices.map((v) => {
+        const q = /premium/i.test(v.voiceURI) ? " ★★" : /enhanced/i.test(v.voiceURI) ? " ★" : "";
+        return `<option value="${v.voiceURI}">${v.name}${q} (${v.lang})</option>`;
+      }).join("")
     : `<option value="">No German voice installed</option>`;
   if (settings.voiceURI && voices.some((v) => v.voiceURI === settings.voiceURI)) sel.value = settings.voiceURI;
 }
