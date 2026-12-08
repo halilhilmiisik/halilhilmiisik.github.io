@@ -353,7 +353,7 @@ async function importProgress(file) {
 /* ---------- Init ---------- */
 
 async function init() {
-  const res = await fetch("cards.json?v=6b56232da8", { cache: "no-cache" });
+  const res = await fetch("cards.json?v=729fa81999", { cache: "no-cache" });
   cards = await res.json();
   byId = new Map(cards.map((c) => [c.id, c]));
   buildNewOrder();
