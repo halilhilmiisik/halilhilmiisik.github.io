@@ -8,7 +8,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="manifest" href="manifest.json">
   <title>Deutsch Karten</title>
-  <link rel="stylesheet" href="style.css?v=729fa81999">
+  <link rel="stylesheet" href="style.css?v=a1834b05b3">
 </head>
 <body>
   <header>
@@ -18,6 +18,7 @@
       <span title="Cards you have learned"><b id="stat-learned">0</b>/<span id="stat-total">0</span> learned</span>
     </div>
     <div class="actions">
+      <button id="btn-listen" class="icon" title="Listening mode (L)">🎧</button>
       <button id="btn-undo" class="icon" title="Undo (U)" disabled>⟲</button>
       <button id="btn-settings" class="icon" title="Settings">⚙︎</button>
     </div>
@@ -37,6 +38,7 @@
     <button id="btn-left" class="swipe-btn left" title="Still learning (←)">✕</button>
     <button id="btn-flip" class="swipe-btn flip" title="Flip (Space)">↻</button>
     <button id="btn-right" class="swipe-btn right" title="I know it (→)">✓</button>
+    <button id="btn-stop" class="stop-btn" title="Stop listening (Esc)">⏹ Stop listening</button>
   </footer>
 
   <dialog id="settings">
@@ -94,6 +96,6 @@
     </div>
   </template>
 
-  <script src="app.js?v=729fa81999"></script>
+  <script src="app.js?v=a1834b05b3"></script>
 </body>
 </html>

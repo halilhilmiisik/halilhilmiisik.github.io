@@ -89,6 +89,13 @@ footer { display: flex; justify-content: center; gap: 28px; padding: 12px 0 20px
 .swipe-btn.right { color: var(--green); }
 .swipe-btn.flip { color: #fff; width: 52px; height: 52px; margin-top: 6px; font-size: 22px; }
 
+/* Listening mode */
+.stop-btn { display: none; background: var(--red); font-size: 18px; padding: 16px 32px; border-radius: 32px; }
+body.listening .swipe-btn { display: none; }
+body.listening .stop-btn { display: block; }
+body.listening #btn-listen, body.listening #btn-undo, body.listening #btn-settings { visibility: hidden; }
+body.listening .tap-hint { display: none; }
+
 dialog { border: 0; border-radius: 20px; padding: 0; width: min(420px, 92vw); color: var(--text); }
 dialog::backdrop { background: rgba(0,0,0,.5); }
 dialog form { padding: 20px; display: flex; flex-direction: column; gap: 12px; }

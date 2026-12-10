@@ -102,6 +102,7 @@ function answer(known) {
 }
 
 function undo() {
+  if (listening) return;
   const last = undoStack.pop();
   if (!last) return;
   if (last.before) progress[last.id] = last.before;
@@ -190,9 +191,116 @@ function speakTTS(text, el) {
   speechSynthesis.speak(u);
 }
 
+/* ---------- Listening mode: plays word + sentence, then the next card. Never touches progress/stats. ---------- */
+
+let listening = false;
+let listenToken = 0;
+let stopClip = null;   // resolves the clip that is currently playing (used to stop quickly)
+let wakeLock = null;
+
+async function acquireWakeLock() {
+  try {
+    if (!("wakeLock" in navigator)) return;
+    wakeLock = await navigator.wakeLock.request("screen");
+    wakeLock.addEventListener("release", () => { wakeLock = null; });
+  } catch { /* not supported or denied: screen may turn off */ }
+}
+
+function releaseWakeLock() {
+  if (wakeLock) wakeLock.release().catch(() => {});
+  wakeLock = null;
+}
+
+// The browser drops the wake lock when the tab is hidden; take it again when we are back.
+document.addEventListener("visibilitychange", () => {
+  if (listening && document.visibilityState === "visible" && !wakeLock) acquireWakeLock();
+});
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Plays one clip and resolves when it has finished (or was stopped).
+function playClip(text, el, audioFile) {
+  return new Promise((resolve) => {
+    if (!text) return resolve();
+    if ("speechSynthesis" in window) speechSynthesis.cancel();
+    player.pause();
+    let finished = false;
+    const done = () => {
+      if (finished) return;
+      finished = true;
+      stopClip = null;
+      el?.classList.remove("speaking");
+      player.onended = player.onerror = null;
+      resolve();
+    };
+    stopClip = done;
+    el?.classList.add("speaking");
+    const viaTTS = () => {
+      if (!("speechSynthesis" in window)) return done();
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = "de-DE";
+      u.rate = Number(settings.rate);
+      const voice = voices.find((v) => v.voiceURI === settings.voiceURI) || voices[0];
+      if (voice) u.voice = voice;
+      u.onend = u.onerror = done;
+      speechSynthesis.speak(u);
+    };
+    if (settings.voiceURI === AUDIO_VOICE && audioFile) {
+      player.src = `audio/${audioFile}.mp3`;
+      player.playbackRate = Number(settings.rate);
+      player.onended = player.onerror = done;
+      player.play().catch(viaTTS);
+    } else {
+      viaTTS();
+    }
+  });
+}
+
+function startListening() {
+  if (listening || !cards.length) return;
+  listening = true;
+  const token = ++listenToken;
+  document.body.classList.add("listening");
+  acquireWakeLock();
+  listenLoop(token);
+}
+
+function stopListening() {
+  if (!listening) return;
+  listening = false;
+  listenToken++;
+  stopClip?.();
+  player.pause();
+  if ("speechSynthesis" in window) speechSynthesis.cancel();
+  releaseWakeLock();
+  document.body.classList.remove("listening");
+  showCard(pickNext());
+}
+
+async function listenLoop(token) {
+  const stale = () => token !== listenToken;
+  // Due cards first, then new ones, then everything else. Nothing here changes progress.
+  const queue = [...new Set([...dueCards(), ...newOrder.filter((id) => !progress[id]), ...cards.map((c) => c.id)])];
+  for (const id of queue) {
+    if (stale()) return;
+    const c = byId.get(id);
+    showCard(id, true);
+    const el = $("#deck .card");
+    await playClip(spokenWord(c.w), el.querySelector(".front .word"), c.aw);
+    if (stale()) return;
+    await sleep(500);
+    if (stale()) return;
+    await playClip(c.s, el.querySelector(".front .sentence"), c.as);
+    if (stale()) return;
+    el.classList.add("flipped"); // show the translation for a moment
+    await sleep(1800);
+  }
+  if (!stale()) stopListening();
+}
+
 /* ---------- Rendering & swipe ---------- */
 
-function showCard(id) {
+function showCard(id, silent = false) {
   const deck = $("#deck");
   deck.innerHTML = "";
   current = id ? byId.get(id) : null;
@@ -228,13 +336,14 @@ function showCard(id) {
   el.querySelectorAll(".speak").forEach((s) => {
     s.addEventListener("click", (e) => {
       e.stopPropagation();
+      if (listening) return;
       const isWord = s.classList.contains("word");
       speak(isWord ? spokenWord(c.w) : c.s, s, isWord ? c.aw : c.as);
     });
   });
   attachSwipe(el);
   deck.appendChild(el);
-  if (settings.autoSpeak) speak(spokenWord(c.w), null, c.aw);
+  if (settings.autoSpeak && !silent) speak(spokenWord(c.w), null, c.aw);
 }
 
 // Drop grammar hints like "(+A)" or "(mit +D)" so the voice reads only the German words.
@@ -251,6 +360,7 @@ function attachSwipe(el) {
   const learn = el.querySelector(".badge.learn");
 
   el.addEventListener("pointerdown", (e) => {
+    if (listening) return; // cards just play in listening mode
     if (e.target.closest(".speak")) return;
     dragging = true; moved = false; dx = 0;
     startX = e.clientX; startY = e.clientY;
@@ -280,6 +390,7 @@ function attachSwipe(el) {
 }
 
 function swipe(known) {
+  if (listening) return;
   const el = $("#deck .card");
   if (!el || !current) return;
   el.querySelector(known ? ".badge.know" : ".badge.learn").style.opacity = 1;
@@ -299,6 +410,7 @@ function toast(msg) {
 /* ---------- Settings, export/import ---------- */
 
 function openSettings() {
+  stopListening();
   $("#set-new").value = settings.newPerDay;
   $("#set-order").value = settings.order;
   $("#set-lang").value = settings.lang;
@@ -353,7 +465,7 @@ async function importProgress(file) {
 /* ---------- Init ---------- */
 
 async function init() {
-  const res = await fetch("cards.json?v=729fa81999", { cache: "no-cache" });
+  const res = await fetch("cards.json?v=a1834b05b3", { cache: "no-cache" });
   cards = await res.json();
   byId = new Map(cards.map((c) => [c.id, c]));
   buildNewOrder();
@@ -367,6 +479,8 @@ async function init() {
   $("#btn-right").onclick = () => swipe(true);
   $("#btn-flip").onclick = flip;
   $("#btn-undo").onclick = undo;
+  $("#btn-listen").onclick = startListening;
+  $("#btn-stop").onclick = stopListening;
   $("#btn-settings").onclick = openSettings;
   $("#settings").addEventListener("close", saveSettings);
   $("#btn-more-new").onclick = () => { daily.extra += 10; persist(); showCard(pickNext()); };
@@ -386,10 +500,15 @@ async function init() {
 
   document.addEventListener("keydown", (e) => {
     if ($("#settings").open) return;
+    if (listening) {
+      if (e.key === "Escape" || e.key.toLowerCase() === "l" || e.key === " ") { e.preventDefault(); stopListening(); }
+      return;
+    }
     if (e.key === "ArrowRight") swipe(true);
     else if (e.key === "ArrowLeft") swipe(false);
     else if (e.key === " " || e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); flip(); }
     else if (e.key.toLowerCase() === "u") undo();
+    else if (e.key.toLowerCase() === "l") startListening();
     else if (e.key.toLowerCase() === "s" && current) speak(current.s, null, current.as);
   });
 
