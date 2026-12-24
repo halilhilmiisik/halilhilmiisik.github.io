@@ -10,6 +10,24 @@ const AUDIO_VOICE = "__audio__"; // pre-generated natural audio files in audio/
 const SETTINGS_VERSION = 2;
 const DEFAULT_SETTINGS = { v: SETTINGS_VERSION, newPerDay: 20, order: "newest", lang: "tr", voiceURI: AUDIO_VOICE, rate: 0.9, autoSpeak: false };
 
+const CHATGPT_PROMPT = `Sen benim Almanca öğretmenimsin. Gönderdiğim Almanca kelime veya cümleyi Türkçe olarak kısa, net ve örneklerle açıkla.
+Şu formatı kullan:
+1. Anlam: Türkçe karşılığı ve en yaygın kullanım alanı.
+2. Gramer: Kelime türüne göre önemli bilgiler:
+  - Fiil: Präsens çekimi, Perfekt, Präteritum, Partizip II, ayrılabilirlik ve varsa Passiv.
+  - İsim: Artikel ve Plural.
+  - Sıfat: Komparativ ve Superlativ.
+  - Varsa kullanılan Präposition ve aldığı hâl (Akkusativ/Dativ).
+3. Örnekler: Farklı kullanımları göstermek için 3-5 kısa Almanca cümle ve Türkçe çevirileri. Uygunsa farklı şahıslar, zamanlar, Passiv, soru ve olumsuz cümleler kullan.
+4. Karıştırılan kelimeler: Varsa benzer kelimeler arasındaki farkı bir cümleyle açıkla.
+Kurallar:
+- Her zaman kısa ve öz ol. Gereksiz açıklama yapma.
+- Basit, günlük ve doğal Almanca örnekler kullan (A2-B2).
+- Sadece ilgili gramer bilgilerini ver.
+- Yapay veya günlük hayatta kullanılmayan örnekler oluşturma.
+- Türkçe açıkla, Almanca örneklerin hemen altına çevirilerini yaz.
+- En önemli kullanım farklılıklarına öncelik ver.`;
+
 const $ = (sel) => document.querySelector(sel);
 const load = (key, fallback) => {
   try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
@@ -126,6 +144,44 @@ function updateStats() {
   $("#stat-learned").textContent = learned;
   $("#stat-total").textContent = cards.length;
   $("#btn-undo").disabled = undoStack.length === 0;
+}
+
+/* ---------- ChatGPT export / deep-link ---------- */
+
+function fallbackCopy(text) {
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  try {
+    document.execCommand("copy");
+    toast("Prompt kopyalandı! ChatGPT açılıyor...");
+  } catch {
+    toast("Kopyalanamadı, manuel açılıyor...");
+  }
+  document.body.removeChild(ta);
+}
+
+function askChatGPT() {
+  if (!current) return toast("No card selected");
+
+  const textToCopy = `${current.w}\n\n${CHATGPT_PROMPT}`;
+
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(textToCopy).then(() => {
+      toast("Prompt kopyalandı! ChatGPT açılıyor...");
+    }).catch(() => {
+      fallbackCopy(textToCopy);
+    });
+  } else {
+    fallbackCopy(textToCopy);
+  }
+
+  const url = `https://chatgpt.com/?q=${encodeURIComponent(textToCopy)}`;
+  window.open(url, "_blank", "noopener,noreferrer");
 }
 
 /* ---------- Text to speech (Web Speech API: free, built into the browser) ---------- */
@@ -306,6 +362,8 @@ function showCard(id, silent = false) {
   current = id ? byId.get(id) : null;
   $("#done").hidden = !!current;
   document.querySelectorAll(".swipe-btn").forEach((b) => (b.disabled = !current));
+  const gptBtn = $("#btn-chatgpt");
+  if (gptBtn) gptBtn.disabled = !current;
   updateStats();
   if (!current) return;
 
@@ -475,6 +533,7 @@ async function init() {
     speechSynthesis.onvoiceschanged = loadVoices;
   }
 
+  $("#btn-chatgpt").onclick = askChatGPT;
   $("#btn-left").onclick = () => swipe(false);
   $("#btn-right").onclick = () => swipe(true);
   $("#btn-flip").onclick = flip;
@@ -509,6 +568,7 @@ async function init() {
     else if (e.key === " " || e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); flip(); }
     else if (e.key.toLowerCase() === "u") undo();
     else if (e.key.toLowerCase() === "l") startListening();
+    else if (e.key.toLowerCase() === "g" && current) askChatGPT();
     else if (e.key.toLowerCase() === "s" && current) speak(current.s, null, current.as);
   });
 
@@ -518,4 +578,4 @@ async function init() {
 init().catch((e) => {
   $("#done").hidden = false;
   $("#done").innerHTML = `<h2>Could not load cards.json</h2><p>${e.message}</p>`;
-});
+});[cite: 2]
