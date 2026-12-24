@@ -578,4 +578,4 @@ async function init() {
 init().catch((e) => {
   $("#done").hidden = false;
   $("#done").innerHTML = `<h2>Could not load cards.json</h2><p>${e.message}</p>`;
-});[cite: 2]
+});
